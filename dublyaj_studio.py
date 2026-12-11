@@ -35,7 +35,7 @@ import numpy as np
 from fractions import Fraction
 
 APP_NAME = "Dublyaj Studio"
-APP_VERSION = "1.28"
+APP_VERSION = "1.29"
 FROZEN = bool(getattr(sys, "frozen", False))      # PyInstaller (.exe) ichida ishlayaptimi
 
 # ----------------------------------------------------------------------------------------
@@ -1218,6 +1218,20 @@ def band_dip(x, act, dip_db, f_lo, f_hi):
     return _istft(X * _dip_gain(act, X.shape[0], dip_db, f_lo, f_hi), len(x))
 
 
+def band_blend(orig, ai_sig, f_lo, f_hi):
+    """AI (vokal ajratilgan) natijani FAQAT nutq chastota diapazonida ([f_lo..f_hi]) ishlatadi.
+    Shu diapazondan TASHQARIDA (bas, yuqori chastota, musiqa va boshqa shovqin/effektlar) chiqish
+    ANIQ ORIGINAL bilan bir xil bo'ladi -- hatto AI signalida o'sha joylarda ozgina farq bo'lsa ham.
+    Shunday qilib AI ajratish xatosi (fonni ham "ovoz" deb pasaytirib qo'yishi) hech qachon nutq
+    diapazonidan tashqaridagi tovushlarga tegmaydi; faqat diapazon ICHIDA (inson ovozi shu yerda
+    joylashgan) AI natijasiga ishoniladi."""
+    n = min(len(orig), len(ai_sig))
+    Xo = _stft(orig[:n])
+    Xa = _stft(ai_sig[:n])
+    w = band_weight(f_lo, f_hi)[None, :]
+    return _istft(Xo * (1 - w) + Xa * w, n)
+
+
 def center_cancel(L, R, depth_db, f_lo, f_hi, sharp, protect=0.0, act=None, dip_db=0.0, tw=None, tw_prot=0.0):
     """
     Har bir chastotada L va R qanchalik 'bir xil' (markazda) ekanini o'lchaydi:
@@ -1966,16 +1980,29 @@ class Processor:
         for (a_, b_), (l, r) in zip(pairs, pmap(cc, pairs)):
             out[:, a_], out[:, b_] = l, r
         if aux:
-            if "ai" in aux:                                  # Demucs natijasi (kontekst bilan)
+            # MUHIM: AI (Demucs/MDX-Net) natijasi endi TO'LIQ ALMASHTIRMAYDI -- faqat NUTQ chastota
+            # diapazonida ([f_lo..f_hi]) ishlatiladi (band_blend). Shu diapazondan tashqarida (bas,
+            # yuqori chastota, musiqa va boshqa shovqin/effektlar) chiqish ANIQ ORIGINAL (yoki surround
+            # uchun markaz-bekor qilingan) signal bilan bir xil qoladi, hatto AI o'sha joylarda ozgina
+            # farq qilsa ham -- shunday qilib AI ajratish xatosi fon/shovqinni HECH QACHON nutq
+            # diapazonidan tashqarida o'zgartirmaydi.
+            bb_jobs = []
+            if "ai" in aux:                                  # Demucs/MDX-Net natijasi
                 v = aux["ai"]
                 if ch == 1:
-                    out[:, 0] = v.mean(axis=1)
+                    bb_jobs.append((0, out[:, 0], v.mean(axis=1)))
                 else:
-                    out[:, 0:2] = v
+                    bb_jobs.append((0, out[:, 0], v[:, 0]))
+                    bb_jobs.append((1, out[:, 1], v[:, 1]))
             if "fc" in aux and ch == 6:
-                out[:, 2] = aux["fc"].mean(axis=1)
+                bb_jobs.append((2, out[:, 2], aux["fc"].mean(axis=1)))
             if "rear" in aux and ch == 6:
-                out[:, 4:6] = aux["rear"]
+                r = aux["rear"]
+                bb_jobs.append((4, out[:, 4], r[:, 0]))
+                bb_jobs.append((5, out[:, 5], r[:, 1]))
+            if bb_jobs:
+                for (c_, _, _), y_ in zip(bb_jobs, pmap(lambda j: band_blend(j[1], j[2], st.f_lo, st.f_hi), bb_jobs)):
+                    out[:, c_] = y_
             pz = aux.get("padz")
             if pz is not None and tws is not None:
                 pz = pz * (1.0 - tws * (st.protect / 100.0))
@@ -7791,4 +7818,4 @@ def main():
 if __name__ == "__main__":
     main()
 
-# DS-SIG:79b716286d14b541477363061e2275991bdf3a4971956b467a43c7c8b27f6ba1b56adaf8a9d66fe4dbb630af53bfca21ed5f9e1f58c9e99eded5f05935dec607
+# DS-SIG:b1991cf2f703fa37333a2e57da72016a43cffcfc52fb46871d1df5b46a0a09e8d6be8bd7f51aa3835ec251360f52c7fbab2dfbf976dee65d17d31ab04d55a70a
