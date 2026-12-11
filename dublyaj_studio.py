@@ -35,7 +35,7 @@ import numpy as np
 from fractions import Fraction
 
 APP_NAME = "Dublyaj Studio"
-APP_VERSION = "1.27"
+APP_VERSION = "1.28"
 FROZEN = bool(getattr(sys, "frozen", False))      # PyInstaller (.exe) ichida ishlayaptimi
 
 # ----------------------------------------------------------------------------------------
@@ -936,7 +936,7 @@ def _prepare_ort_dlls():
 class MDX:
     """UVR MDX-Net ONNX modeli: stereo (N,2) 44.1 kHz -> vokal bahosi."""
 
-    def __init__(self, key, log=None):
+    def __init__(self, key, log=None, turbo=False):
         _prepare_ort_dlls()
         import onnxruntime as ort
         self.m = m = MDX_MODELS[key]
@@ -955,7 +955,9 @@ class MDX:
                 # dasturni qulatishi aniqlandi — shuning uchun GPU'da faqat 1 ta sessiya ishlatiladi,
                 # tezlik esa alohida, xavfsiz usulda — keyingi bo'lakni oldindan CPU'da tayyorlab
                 # qo'yish (pipeline) orqali — oshiriladi, pastdagi vocals_many() ga qarang).
-                n = min(ncpu, 6) if prov == "CPUExecutionProvider" else 1
+                # Turbo: CPU yadrolari chegarasi (6) olib tashlanadi -> barcha yadrolar ishlatiladi (RAM
+                # yetarli bo'lsa, pastdagi xotira hisob-kitobi baribir xavfsiz chegara qo'yadi).
+                n = (ncpu if turbo else min(ncpu, 6)) if prov == "CPUExecutionProvider" else 1
                 ram = _avail_ram_mb()
                 if ram is not None:                                  # har sessiya ~0.6-1 GB xotira oladi
                     n = max(1, min(n, int((ram - 1500) // (1000 if key == "hq" else 700))))
@@ -1506,6 +1508,7 @@ class Settings:
     mode: str = "dsp"            # dsp | ai
     ai_engine: str = "fast"      # fast | hq (MDX-Net, ONNX) | demucs -- 5.1/7.1 (6/8 kanal) uchun ishlatiladi
     ai_engine2: str = "hq"       # fast | hq (MDX-Net, ONNX) | demucs -- FAQAT Stereo (2 kanal) original uchun alohida dvigatel
+    turbo: bool = False          # AI: CPU'da barcha yadrolarni ishlatish (RAM yetarli bo'lsa tezroq, lekin ko'proq xotira)
     ai_all: bool = False         # 5.1: AI old va orqa kanallarga ham (orqa fondagi gaplar uchun; sekinroq)
     vocal_cut: float = 30.0      # dB
     f_lo: float = 120.0
@@ -2037,7 +2040,8 @@ class Processor:
             self.log(f"Original: {os.path.basename(st.src)}")
             self.log(f"Audio oqim: {describe_stream(a)}")
             if ch != ch_in:
-                self.log(f"{ch_in} kanal -> {ch} kanalga o'tkazilmoqda (FFmpeg orqali).")
+                extra = "  (7.1 original 5.1 quvuri orqali qayta ishlanadi, ya'ni 6/8 kanal uchun bir xil AI/DSP sozlamalari qo'llaniladi)" if ch_in == 8 else ""
+                self.log(f"{ch_in} kanal -> {ch} kanalga o'tkazilmoqda (FFmpeg orqali).{extra}")
             # Kanal soniga qarab ALOHIDA AI dvigatel: Stereo (2 kanal) uchun ai_engine2, 5.1/7.1 (6/8 kanal,
             # 7.1 ham 5.1 quvuri orqali qayta ishlanadi) uchun ai_engine. Stereo original ko'pincha dialogni
             # ikkala kanalga teng taqsimlab yuboradi (markaz kanali yo'q) -> AI ajratish xatosi ko'proq sezilib,
@@ -2047,6 +2051,8 @@ class Processor:
             eng = eng_raw if eng_raw in ("fast", "hq", "demucs") else "fast"
             eng_txt = {"fast": "AI (MDX-Net, tez)", "hq": "AI (MDX-Net, sifatli)", "demucs": "AI (Demucs)"}[eng]
             mode_txt = eng_txt if st.mode == "ai" else "DSP (spektral markaz o'chirish)"
+            if st.mode == "ai" and eng != "demucs":
+                self.log(f"AI dvigatel ({'Stereo, 2 kanal' if ch == 2 else '5.1/7.1, 6/8 kanal'} uchun): {eng_txt}")
             self.total_sec = total
             self.log(f"Rejim: {mode_txt}  |  "
                      f"chiqish: {ch} kanal, {SR} Hz  |  uzunlik: {fmt_time(total) if total else '?'}"
@@ -2113,8 +2119,10 @@ class Processor:
                     self.log("5.1: AI markaz, old va orqa kanallarga ishlaydi (orqa fondagi gaplar ham o'chadi, sekinroq).")
                 if not mdx_have(eng):
                     self.log("Birinchi marta: AI modeli yuklab olinadi (internet kerak)...")
+                if st.turbo:
+                    self.log("Turbo: barcha protsessor yadrolari ishlatiladi (tezroq, ko'proq RAM talab qilishi mumkin).")
                 try:
-                    mdx = MDX(eng, self.log)
+                    mdx = MDX(eng, self.log, turbo=st.turbo)
                 except Exception as e:                       # noqa
                     mdx = None
                     self.log(f"AI ishga tushmadi: {str(e)[:300]}")
@@ -6683,6 +6691,8 @@ def run_gui(on_ready=None):
                 if eng == "demucs":
                     self.v_engine.set(ENGINE_LABELS["fast"])
                 return
+            # Stereo (2 kanal) uchun alohida dvigatel (v_engine2) har doim fast/hq (onnxruntime) -- shuning
+            # uchun onnxruntime deyarli har doim kerak bo'ladi, hatto asosiy (5.1/7.1) dvigatel "demucs" bo'lsa ham.
             pkg, mod, size = ("demucs", "demucs", "~2 GB") if eng == "demucs" else ("onnxruntime", "onnxruntime", "~15 MB")
             if importlib.util.find_spec(mod) is not None:
                 return
@@ -6778,6 +6788,7 @@ def run_gui(on_ready=None):
             self.v_surr = tk.BooleanVar(value=d.cut_surround)
             self.v_side = tk.BooleanVar(value=d.side_gentle)
             self.v_aiall = tk.BooleanVar(value=d.ai_all)
+            self.v_turbo = tk.BooleanVar(value=d.turbo)
             self.v_mix = tk.BooleanVar(value=d.mix_dub)
             self.v_outch = tk.StringVar(value=OUTCH_LABELS["auto"])
             self.v_guided = tk.BooleanVar(value=d.guided)
@@ -6928,13 +6939,19 @@ def run_gui(on_ready=None):
                               values=[v for k, v in ENGINE_LABELS.items() if not (FROZEN and k == "demucs")])
             ce.pack(side="left")
             ce.bind("<<ComboboxSelected>>", lambda e: self._on_mode())
-            ttk.Label(top, text="   Stereo (2 kanal) uchun:").pack(side="left", padx=(14, 6))
-            ce2 = ttk.Combobox(top, textvariable=self.v_engine2, state="readonly", width=26,
+
+            top2 = ttk.Frame(o)
+            top2.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+            ttk.Label(top2, text="Stereo (2 kanal) original uchun ALOHIDA AI:").pack(side="left", padx=(8, 6))
+            ce2 = ttk.Combobox(top2, textvariable=self.v_engine2, state="readonly", width=26,
                                values=[ENGINE_LABELS["fast"], ENGINE_LABELS["hq"]])
             ce2.pack(side="left")
+            ce2.bind("<<ComboboxSelected>>", lambda e: self._on_mode())
+            ttk.Checkbutton(top2, text="Turbo (barcha protsessor yadrolarini ishlatish — tezroq, ko'proq xotira talab qiladi)",
+                            variable=self.v_turbo).pack(side="left", padx=(24, 0))
 
             L = ttk.LabelFrame(o, text=" Vokalni o'chirish ", padding=6)
-            L.grid(row=1, column=0, sticky="nsew", padx=(0, 4), pady=(6, 0))
+            L.grid(row=2, column=0, sticky="nsew", padx=(0, 4), pady=(6, 0))
             L.columnconfigure(1, weight=1)
             self._scale(L, 0, "Vokal pasaytirish", "vocal_cut", 0, 80, "dB", 1)
             self._scale(L, 1, "Qat'iylik (kichik = kuchliroq)", "sharp", 0.5, 4, "", 0.25)
@@ -6963,7 +6980,7 @@ def run_gui(on_ready=None):
                             variable=self.v_surr).grid(row=6, column=0, columnspan=3, sticky="w", padx=8)
 
             R = ttk.LabelFrame(o, text=" Ducking (dublyaj bor joyda fonni pasaytirish) ", padding=6)
-            R.grid(row=1, column=1, sticky="nsew", padx=(4, 0), pady=(6, 0))
+            R.grid(row=2, column=1, sticky="nsew", padx=(4, 0), pady=(6, 0))
             R.columnconfigure(1, weight=1)
             self._scale(R, 0, "Fon pasayishi", "duck_db", 0, 30, "dB", 1)
             self._scale(R, 1, "Dublyaj bo'sag'asi", "thr_db", -80, -20, "dB", 1)
@@ -6982,7 +6999,7 @@ def run_gui(on_ready=None):
             self._scale(R, 13, "Shu atrofda nutq pasayishi", "pad_dip", 0, 40, "dB", 1)
 
             M = ttk.LabelFrame(o, text=" Aralashtirish va sinov ", padding=6)
-            M.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+            M.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
             M.columnconfigure(1, weight=1)
             M.columnconfigure(4, weight=1)
             self._scale(M, 0, "Fon darajasi", "bg_db", -24, 12, "dB", 0.5, col=0)
@@ -7236,7 +7253,7 @@ def run_gui(on_ready=None):
                           stream=max(self.cb_stream.current(), 0), fmt=self.v_fmt.get(),
                           mode=self.v_mode.get(), ai_engine={v: k for k, v in ENGINE_LABELS.items()}[self.v_engine.get()],
                           ai_engine2={v: k for k, v in ENGINE_LABELS.items()}[self.v_engine2.get()],
-                          cut_surround=self.v_surr.get(), side_gentle=self.v_side.get(), ai_all=self.v_aiall.get(), guided=self.v_guided.get(), auto_dub=self.v_auto.get(), mask_on=self.v_mask.get(),
+                          cut_surround=self.v_surr.get(), side_gentle=self.v_side.get(), ai_all=self.v_aiall.get(), turbo=self.v_turbo.get(), guided=self.v_guided.get(), auto_dub=self.v_auto.get(), mask_on=self.v_mask.get(),
                           fc_mode={v: k for k, v in FC_LABELS.items()}[self.v_fc.get()],
                           keep_ranges=self.v_keep.get(), mix_dub=self.v_mix.get(),
                           out_ch={v: k for k, v in OUTCH_LABELS.items()}[self.v_outch.get()],
@@ -7247,7 +7264,7 @@ def run_gui(on_ready=None):
             try:
                 data = {k: v.get() for k, v in self.num.items()}
                 data.update(open=self.v_open.get(), mask=self.v_mask.get(), auto=self.v_auto.get(), guided=self.v_guided.get(), fc=self.v_fc.get(), keep=self.v_keep.get(), fmt=self.v_fmt.get(), mode=self.v_mode.get(), engine=self.v_engine.get(), engine2=self.v_engine2.get(), surr=self.v_surr.get(), side=self.v_side.get(), aiall=self.v_aiall.get(),
-                            mix=self.v_mix.get(), outch=self.v_outch.get(), test=self.v_test.get(), preset=self.v_preset.get())
+                            mix=self.v_mix.get(), outch=self.v_outch.get(), test=self.v_test.get(), preset=self.v_preset.get(), turbo=self.v_turbo.get())
                 with open(CFG, "w", encoding="utf-8") as f:
                     json.dump(data, f)
             except Exception:
@@ -7279,6 +7296,7 @@ def run_gui(on_ready=None):
                 self.v_surr.set(d.get("surr", False))
                 self.v_side.set(d.get("side", False))
                 self.v_aiall.set(d.get("aiall", False))
+                self.v_turbo.set(d.get("turbo", False))
                 self.v_mix.set(d.get("mix", True))
                 self.v_test.set(d.get("test", False))
                 if d.get("preset") in PRESETS:
@@ -7773,4 +7791,4 @@ def main():
 if __name__ == "__main__":
     main()
 
-# DS-SIG:0f7fc39283988090b2478a0a28b723346af32719f8bfa5f33fc3e7e33433b7e8756150ca5012b5dd64ad9cb12f38833713bb209f5f0b00d8def654171458d600
+# DS-SIG:79b716286d14b541477363061e2275991bdf3a4971956b467a43c7c8b27f6ba1b56adaf8a9d66fe4dbb630af53bfca21ed5f9e1f58c9e99eded5f05935dec607
