@@ -35,7 +35,7 @@ import numpy as np
 from fractions import Fraction
 
 APP_NAME = "Dublyaj Studio"
-APP_VERSION = "1.23"
+APP_VERSION = "1.27"
 FROZEN = bool(getattr(sys, "frozen", False))      # PyInstaller (.exe) ichida ishlayaptimi
 
 # ----------------------------------------------------------------------------------------
@@ -643,7 +643,7 @@ PRESETS["Frame (studiya darajasi: faqat inson gaplari o'chadi, fon saqlanadi)"] 
     vocal_cut=45, center_cut=70, protect=85, dip_db=0, duck_db=0.5, bg_db=0,
     mask_margin=28, mask_max_red=34, mask_release=300, bed_keep=92, bed_margin=14,
     pad_ms=1000, pad_dip=28, thr_db=-50, hold=400, look=100, attack=20, release=250,
-    dub_target=-18, dub_level_up=4, dub_db=0, mode="ai", fc="ai", ai_all=True)
+    dub_target=-18, dub_level_up=4, dub_db=0, mode="ai", fc="ai", ai_all=True, ai_engine2="hq")
 # "Frame": AI faqat nutqni oladi (effekt/shovqin qoladi), dublyaj balandligi o'rtacha (-18 dBFS), past joylari +4 dB gacha tekislanadi.
 # AI rejimida ovoz Demucs bilan ajratiladi: effektlar (eshik, qadam) FC da ham qoladi, shuning uchun
 # qo'shimcha DSP pasaytirishlar yumshatilgan.
@@ -653,7 +653,8 @@ PRESETS["Frame+ (faqat inson gaplari o'chadi, qolgan hammasi 100% o'zgarmaydi)"]
     # Dublyaj bor joyda fon/shovqin/effektlar HECH QANAQA pasaytirilmaydi — faqat AI ajratgan
     # inson ovozi olib tashlanadi, qolgani original holicha (bit-aniq) qoladi:
     duck_db=0, bg_db=0, dip_db=0,
-    ai_engine="fast",                 # tez AI dvigatel — tezlik uchun (GPU/CPU'da ~3 daq/soat, "hq" 10x sekinroq)
+    ai_engine="fast",                 # 5.1/7.1 (6/8 kanal) uchun: tez AI dvigatel (GPU/CPU'da ~3 daq/soat, "hq" 10x sekinroq)
+    ai_engine2="hq",                  # Stereo (2 kanal) uchun ALOHIDA: sifatli dvigatel (qoldiq ovoz/fon pasayishi muammosi uchun)
     ai_all=True, guided=True,
     # MUHIM: niqoblash (mask) bosqichi O'CHIRILGAN. U — AI dan keyingi QO'SHIMCHA DSP tozalash bo'lib,
     # ba'zan haqiqiy fon/shovqinni ham "qoldiq nutq" deb xato aniqlab pasaytirib yuborishi mumkin edi.
@@ -672,11 +673,25 @@ PRESETS["Frame+ (faqat inson gaplari o'chadi, qolgan hammasi 100% o'zgarmaydi)"]
 # kinoga bir necha daqiqa). GPU/CPU tanlovi presetga bog'liq emas — bu avtomatik ravishda o'rnatilgan
 # onnxruntime turi va videokarta mavjudligiga qarab aniqlanadi (boshqa AI presetlar bilan bir xil tarzda).
 
-# Foydalanuvchiga faqat "Frame" va "Frame+" ko'rsatiladi — qolgan eski presetlar (Professional,
-# Standart va h.k.) yuqorida faqat shu ikkisini QURISH uchun ishlatilgan (dict(...) orqali nusxa
-# olingan), endi ular kerak emas va ro'yxatdan olib tashlanadi:
+PRESETS["Studio + (dublyaj bor joyda orginal ovoz 100% o'chadi, fon Frame+dek saqlanadi)"] = dict(
+    PRESETS["Frame+ (faqat inson gaplari o'chadi, qolgan hammasi 100% o'zgarmaydi)"],
+    # Frame+ bilan BIR XIL: fon/shovqin/effektlar hech qanaqa pasaytirilmaydi (duck_db=bg_db=0,
+    # mask_on=False, pad_dip orqali faqat NUTQ DIAPAZONIGA tegadi — boshqa hamma narsa Frame+dagidek).
+    # QO'SHIMCHA: AI vokal ajratish 100% mukammal bo'lmasligi mumkin (ba'zan ozgina orginal ovoz
+    # "qoldiq" sifatida eshitilib qolishi mumkin edi). Shuni butunlay yo'q qilish uchun, dublyaj bor
+    # joyning O'ZIDA ("dip_db") VA undan 1 soniya OLDIN/KEYIN ("pad_dip", pad_ms=1000 = 1000 ms = 1 s)
+    # nutq (ovoz) chastota diapazonida (f_lo..f_hi) qo'shimcha, juda kuchli pasaytirish qo'llaniladi —
+    # bu FAQAT ovoz chastotasiga tegadi, fon/shovqin undan tashqarida bo'lgani uchun o'zgarmaydi.
+    dip_db=30, pad_dip=40, pad_ms=1000)
+# "Studio +": Frame+ning aynan o'zi, lekin dublyaj bor joyda VA undan 1 soniya oldin/keyin original
+# nutq chastota diapazoni qo'shimcha ravishda to'liq (30/40 dB) o'chiriladi — shunday qilib AI qoldiq
+# ovozi bo'lsa ham eshitilmay qoladi, fon esa (nutq diapazonidan tashqarisi) Frame+dagidek saqlanadi.
+
+# Foydalanuvchiga faqat "Frame", "Frame+" va "Studio +" ko'rsatiladi — qolgan eski presetlar
+# (Professional, Standart va h.k.) yuqorida faqat shularni QURISH uchun ishlatilgan (dict(...) orqali
+# nusxa olingan), endi ular kerak emas va ro'yxatdan olib tashlanadi:
 for _k in list(PRESETS):
-    if not (_k.startswith("Frame (") or _k.startswith("Frame+ (")):
+    if not (_k.startswith("Frame (") or _k.startswith("Frame+ (") or _k.startswith("Studio + (")):
         del PRESETS[_k]
 del _k
 
@@ -1489,7 +1504,8 @@ class Settings:
     stream: int = 0
     fmt: str = "WAV 24-bit (PCM)"
     mode: str = "dsp"            # dsp | ai
-    ai_engine: str = "fast"      # fast | hq (MDX-Net, ONNX) | demucs
+    ai_engine: str = "fast"      # fast | hq (MDX-Net, ONNX) | demucs -- 5.1/7.1 (6/8 kanal) uchun ishlatiladi
+    ai_engine2: str = "hq"       # fast | hq (MDX-Net, ONNX) | demucs -- FAQAT Stereo (2 kanal) original uchun alohida dvigatel
     ai_all: bool = False         # 5.1: AI old va orqa kanallarga ham (orqa fondagi gaplar uchun; sekinroq)
     vocal_cut: float = 30.0      # dB
     f_lo: float = 120.0
@@ -1946,9 +1962,6 @@ class Processor:
                                  st.protect, act_dip, dip, tws, st.protect / 100.0)
         for (a_, b_), (l, r) in zip(pairs, pmap(cc, pairs)):
             out[:, a_], out[:, b_] = l, r
-        if act is not None and dip > 0:
-            for c_ in singles:
-                out[:, c_] = band_dip(seg[:, c_], act_dip, dip, st.f_lo, st.f_hi)
         if aux:
             if "ai" in aux:                                  # Demucs natijasi (kontekst bilan)
                 v = aux["ai"]
@@ -1970,6 +1983,13 @@ class Processor:
                     out[:, c_] = y_
             if "dub" in aux and st.mask_on and act is not None:
                 out = self._mask(out, aux["dub"], ch, raw, pz, tws)
+        if act is not None and dip > 0:
+            # Dublyaj bor joyning o'zida ham (AI rejimida ham, barcha kanal konfiguratsiyasida ham) nutq
+            # diapazonini qo'shimcha pasaytiradi — AI qoldiq ovozi (agar bo'lsa) ham shu yerda tozalanadi.
+            # Faqat [f_lo..f_hi] (nutq) polosasiga tegadi, shuning uchun fon/effektlar o'zgarmaydi.
+            cld = {6: [0, 1, 2, 4, 5], 2: [0, 1], 1: [0]}.get(ch, [])
+            for c_, y_ in zip(cld, pmap(lambda c: band_dip(out[:, c], act_dip, dip, st.f_lo, st.f_hi), cld)):
+                out[:, c_] = y_
         return out
 
     # -- Asosiy ish --------------------------------------------------------------------
@@ -2018,7 +2038,13 @@ class Processor:
             self.log(f"Audio oqim: {describe_stream(a)}")
             if ch != ch_in:
                 self.log(f"{ch_in} kanal -> {ch} kanalga o'tkazilmoqda (FFmpeg orqali).")
-            eng = st.ai_engine if st.ai_engine in ("fast", "hq", "demucs") else "fast"
+            # Kanal soniga qarab ALOHIDA AI dvigatel: Stereo (2 kanal) uchun ai_engine2, 5.1/7.1 (6/8 kanal,
+            # 7.1 ham 5.1 quvuri orqali qayta ishlanadi) uchun ai_engine. Stereo original ko'pincha dialogni
+            # ikkala kanalga teng taqsimlab yuboradi (markaz kanali yo'q) -> AI ajratish xatosi ko'proq sezilib,
+            # ham "qoldiq ovoz" eshitilib qolishi, ham qo'shni chastotalarda fon noto'g'ri pasayishi mumkin edi;
+            # shuning uchun Stereo uchun aniqroq "hq" (MDX Voc_FT) dvigatel sozlamasi ALOHIDA saqlanadi.
+            eng_raw = st.ai_engine2 if ch == 2 else st.ai_engine
+            eng = eng_raw if eng_raw in ("fast", "hq", "demucs") else "fast"
             eng_txt = {"fast": "AI (MDX-Net, tez)", "hq": "AI (MDX-Net, sifatli)", "demucs": "AI (Demucs)"}[eng]
             mode_txt = eng_txt if st.mode == "ai" else "DSP (spektral markaz o'chirish)"
             self.total_sec = total
@@ -3403,6 +3429,13 @@ def build_intro_cmd(ffmpeg, movie, intro, intro_path, out_path, iext, plan=None)
         cmd += ["-af", "aresample=async=1:first_pts=0,apad", "-shortest"]
     else:
         cmd += ["-an"]
+    # "-shortest" ba'zan "apad" bilan birga ishonchli ishlamaydi (ovoz video tugagandan keyin ham
+    # davom etib ketishi mumkin — bu esa reklama bilan kino tutashgan joyda ovozning bir necha daqiqa
+    # "surilib" ketishiga sabab bo'ladi). Shuning uchun reklamaning VIDEO oqimiga asoslangan haqiqiy
+    # davomiyligi bilan ANIQ chegaralanadi — ikkala oqim ham aynan shu uzunlikda tugaydi.
+    vdur = stream_duration(iv)
+    if vdur > 0:
+        cmd += ["-t", "%.6f" % vdur]
     cmd += ["-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1", "-fflags", "+bitexact", out_path]
     return cmd
 
@@ -4308,8 +4341,17 @@ def make_intro_window(tk, ttk, filedialog, messagebox, T):
                         vid_fixed, ts_dur = self._ts_splice(ffmpeg, ffprobe, use_intro, use_movie,
                                                              movie["video"]["codec_name"], tmpdir, intro_dur)
                         # ovoz/subtitr/boblar video bilan bir xil nuqtada siljishi uchun, ularning
-                        # siljish qiymati ham videoning HAQIQIY (TS orqali ulangan) davomiyligiga tengla(na)di
-                        intro_dur = ts_dur
+                        # siljish qiymati ham videoning HAQIQIY (TS orqali ulangan) davomiyligiga tengla(na)di —
+                        # LEKIN faqat ikkala o'lchov bir-biriga yaqin bo'lsa (xavfsizlik chegarasi): agar
+                        # MPEG-TS bosqichidagi o'lchov biror sababdan keskin noto'g'ri chiqsa (masalan,
+                        # ba'zi fayllarda PTS hisoblanishidagi g'alati holat tufayli), butun ovoz oqimi
+                        # vaqt belgisi buzilishiga olib kelishi mumkin edi — shu sodir bo'lmasligi uchun
+                        # bunday holatda avvalgi, sinalgan o'lchov ishlatiladi.
+                        if abs(ts_dur - intro_dur) <= 1.0:
+                            intro_dur = ts_dur
+                        else:
+                            self.vlog("MPEG-TS video davomiyligi kutilganidan keskin farq qildi (%.3f / %.3f s) "
+                                       "— xavfsizlik uchun avvalgi o'lchov ishlatildi." % (ts_dur, intro_dur))
                     except Exception as e:  # noqa: BLE001
                         self.vlog("MPEG-TS orqali video payvandlash muvaffaqiyatsiz, eski usulga o'tildi: %s" % e)
                         vid_fixed = None
@@ -5734,7 +5776,19 @@ def pop_pending_changelog():
 def upd_install(code, force=False, notes=""):
     """Yangi kodni tekshirib (sintaksis + versiya) yangilanish papkasiga yozadi. Qaytaradi: o'rnatilgan versiya."""
     if not code_sig_ok(code):
-        raise ValueError("Yangilanish imzosi noto'g'ri yoki yo'q — bu fayl dasturchi tomonidan berilmagan. O'rnatilmadi.")
+        # Ba'zan fayl kompyuterga ko'chirilganda/saqlanganda qator oxirlari (LF -> CRLF yoki aksincha)
+        # avtomatik o'zgartirilib qo'yiladi (masalan brauzer yoki ba'zi tahrirlovchilar orqali saqlansa) —
+        # bu HAR BIR baytni o'zgartirgani uchun imzo mos kelmay qoladi, garchi fayl aslida haqiqiy bo'lsa ham.
+        # Shuning uchun ikkala variantda ham (qator oxiri me'yorlashtirilgan holda) qayta tekshiriladi.
+        alt = code.replace(b"\r\n", b"\n")
+        if alt != code and code_sig_ok(alt):
+            code = alt
+        else:
+            alt2 = code.replace(b"\n", b"\r\n")
+            if alt2 != code and code_sig_ok(alt2):
+                code = alt2
+            else:
+                raise ValueError("Yangilanish imzosi noto'g'ri yoki yo'q — bu fayl dasturchi tomonidan berilmagan. O'rnatilmadi.")
     text = code.decode("utf-8", "replace").lstrip("\ufeff")
     ver = src_version(text)
     if not ver:
@@ -6714,6 +6768,7 @@ def run_gui(on_ready=None):
             self.v_engine = tk.StringVar(value=ENGINE_LABELS[d.ai_engine])
             if FROZEN and d.ai_engine == "demucs":
                 self.v_engine.set(ENGINE_LABELS["fast"])
+            self.v_engine2 = tk.StringVar(value=ENGINE_LABELS[d.ai_engine2])  # Stereo (2 kanal) uchun ALOHIDA dvigatel
             self.v_preset = tk.StringVar(value="Frame (studiya darajasi: faqat inson gaplari o'chadi, fon saqlanadi)")
             self.num = {k: tk.DoubleVar(value=getattr(d, k)) for k in
                         ("vocal_cut", "f_lo", "f_hi", "sharp", "center_cut", "protect", "leak_cancel", "dip_db", "fc_soft_db", "mask_margin", "mask_max_red", "mask_release", "pad_ms", "pad_dip", "bed_keep", "bed_margin", "duck_db", "thr_db", "attack",
@@ -6873,6 +6928,10 @@ def run_gui(on_ready=None):
                               values=[v for k, v in ENGINE_LABELS.items() if not (FROZEN and k == "demucs")])
             ce.pack(side="left")
             ce.bind("<<ComboboxSelected>>", lambda e: self._on_mode())
+            ttk.Label(top, text="   Stereo (2 kanal) uchun:").pack(side="left", padx=(14, 6))
+            ce2 = ttk.Combobox(top, textvariable=self.v_engine2, state="readonly", width=26,
+                               values=[ENGINE_LABELS["fast"], ENGINE_LABELS["hq"]])
+            ce2.pack(side="left")
 
             L = ttk.LabelFrame(o, text=" Vokalni o'chirish ", padding=6)
             L.grid(row=1, column=0, sticky="nsew", padx=(0, 4), pady=(6, 0))
@@ -7150,6 +7209,8 @@ def run_gui(on_ready=None):
                     self.v_mode.set(v)
                 elif k == "ai_engine":
                     self.v_engine.set(ENGINE_LABELS[v])
+                elif k == "ai_engine2":
+                    self.v_engine2.set(ENGINE_LABELS[v])
                 elif k == "guided":
                     self.v_guided.set(bool(v))
                 elif k == "mask_on":
@@ -7173,7 +7234,9 @@ def run_gui(on_ready=None):
             st = Settings(src=self.v_src.get().strip().strip('"'), dst=self.v_dst.get().strip().strip('"'),
                           dub=self.v_dub.get().strip().strip('"'),
                           stream=max(self.cb_stream.current(), 0), fmt=self.v_fmt.get(),
-                          mode=self.v_mode.get(), ai_engine={v: k for k, v in ENGINE_LABELS.items()}[self.v_engine.get()], cut_surround=self.v_surr.get(), side_gentle=self.v_side.get(), ai_all=self.v_aiall.get(), guided=self.v_guided.get(), auto_dub=self.v_auto.get(), mask_on=self.v_mask.get(),
+                          mode=self.v_mode.get(), ai_engine={v: k for k, v in ENGINE_LABELS.items()}[self.v_engine.get()],
+                          ai_engine2={v: k for k, v in ENGINE_LABELS.items()}[self.v_engine2.get()],
+                          cut_surround=self.v_surr.get(), side_gentle=self.v_side.get(), ai_all=self.v_aiall.get(), guided=self.v_guided.get(), auto_dub=self.v_auto.get(), mask_on=self.v_mask.get(),
                           fc_mode={v: k for k, v in FC_LABELS.items()}[self.v_fc.get()],
                           keep_ranges=self.v_keep.get(), mix_dub=self.v_mix.get(),
                           out_ch={v: k for k, v in OUTCH_LABELS.items()}[self.v_outch.get()],
@@ -7183,7 +7246,7 @@ def run_gui(on_ready=None):
         def _save_cfg(self):
             try:
                 data = {k: v.get() for k, v in self.num.items()}
-                data.update(open=self.v_open.get(), mask=self.v_mask.get(), auto=self.v_auto.get(), guided=self.v_guided.get(), fc=self.v_fc.get(), keep=self.v_keep.get(), fmt=self.v_fmt.get(), mode=self.v_mode.get(), engine=self.v_engine.get(), surr=self.v_surr.get(), side=self.v_side.get(), aiall=self.v_aiall.get(),
+                data.update(open=self.v_open.get(), mask=self.v_mask.get(), auto=self.v_auto.get(), guided=self.v_guided.get(), fc=self.v_fc.get(), keep=self.v_keep.get(), fmt=self.v_fmt.get(), mode=self.v_mode.get(), engine=self.v_engine.get(), engine2=self.v_engine2.get(), surr=self.v_surr.get(), side=self.v_side.get(), aiall=self.v_aiall.get(),
                             mix=self.v_mix.get(), outch=self.v_outch.get(), test=self.v_test.get(), preset=self.v_preset.get())
                 with open(CFG, "w", encoding="utf-8") as f:
                     json.dump(data, f)
@@ -7202,6 +7265,8 @@ def run_gui(on_ready=None):
                 self.v_mode.set(d.get("mode", "dsp"))
                 if d.get("engine") in ENGINE_LABELS.values():
                     self.v_engine.set(d["engine"])
+                if d.get("engine2") in ENGINE_LABELS.values():
+                    self.v_engine2.set(d["engine2"])
                 if d.get("fc") in FC_LABELS.values():
                     self.v_fc.set(d["fc"])
                 if d.get("outch") in OUTCH_LABELS.values():
@@ -7708,4 +7773,4 @@ def main():
 if __name__ == "__main__":
     main()
 
-# DS-SIG:202102d0478df0c0fc4892fb97f9035ca2b0de225ef1f839e67d26e2f85653af8f92707e9c7ea1ddf7cfedb0321481006dea954e3f621f8a4b3bfb3f525c5404
+# DS-SIG:0f7fc39283988090b2478a0a28b723346af32719f8bfa5f33fc3e7e33433b7e8756150ca5012b5dd64ad9cb12f38833713bb209f5f0b00d8def654171458d600
